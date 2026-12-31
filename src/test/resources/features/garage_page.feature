@@ -90,7 +90,7 @@ Feature: Garage page in a real browser
     And I mark spot "F2-B-005" as occupied by hand
     And the page shows 18 available and 2 occupied spots
     When I reset the garage and confirm
-    Then I see the success message "Garage reset: 1 car(s) checked out, 1 spot(s) freed"
+    Then I see the success message "Garage reset: 1 car(s) checked out, 2 spot(s) freed"
     And the page shows 20 available and 0 occupied spots
     And the visit history contains "CAR1"
 
