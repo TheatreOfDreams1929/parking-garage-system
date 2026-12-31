@@ -124,7 +124,7 @@ class GarageContractTest {
     @Test
     void committedSpecIsUpToDateWithTheRunningApi() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
-        JsonNode live = mapper.readTree(RestAssured.given().port(port).get("/v3/api-docs").asString());
+        JsonNode live = mapper.readTree(RestAssured.given().port(port).basePath("").get("/v3/api-docs").asString());
         ((ObjectNode) live).remove("servers");
         JsonNode committed = mapper.readTree(Files.readString(SPEC));
         // "x-..." keys are hand-written notes (e.g. x-quick-reference) that the app does not generate
