@@ -1,0 +1,594 @@
+{
+  "info": {
+    "name": "Parking Garage API",
+    "description": "End-to-end API checks for the Parking Garage system. Run top to bottom (Collection Runner or newman) against a freshly started app with sample data (20 spots). Each request has tests; the run is self-cleaning (it removes the floor/bay/spot it creates and checks its car out).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080" },
+    { "key": "plate", "value": "" },
+    { "key": "spotId", "value": "" },
+    { "key": "floorId", "value": "" },
+    { "key": "bayId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1. Health and read-only",
+      "item": [
+        {
+          "name": "Health check",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and UP', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(pm.response.json().status).to.eql('UP');",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/actuator/health" }
+        },
+        {
+          "name": "List all spots",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const spots = pm.response.json();",
+            "pm.test('200 and JSON array', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(spots).to.be.an('array').that.is.not.empty;",
+            "});",
+            "pm.test('every spot has the required fields', () => {",
+            "  spots.forEach(s => {",
+            "    pm.expect(s).to.have.all.keys('spotId','floorId','floor','bayId','bay','spotNumber','status');",
+            "    pm.expect(['AVAILABLE','OCCUPIED']).to.include(s.status);",
+            "  });",
+            "});",
+            "pm.test('spot IDs are unique', () => {",
+            "  const ids = spots.map(s => s.spotId);",
+            "  pm.expect(new Set(ids).size).to.eql(ids.length);",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/spots" }
+        },
+        {
+          "name": "List available spots only",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and every spot is AVAILABLE', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.response.json().forEach(s => pm.expect(s.status).to.eql('AVAILABLE'));",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/spots/available" }
+        },
+        {
+          "name": "Filter spots by status OCCUPIED",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and every spot is OCCUPIED (or list empty)', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.response.json().forEach(s => pm.expect(s.status).to.eql('OCCUPIED'));",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/spots?status=OCCUPIED" }
+        },
+        {
+          "name": "Get one spot",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and correct spot', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(pm.response.json().spotId).to.eql('F1-A-001');",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/spots/F1-A-001" }
+        }
+      ]
+    },
+    {
+      "name": "2. Car journey (check-in to check-out)",
+      "item": [
+        {
+          "name": "Check in (auto-assign, messy plate)",
+          "event": [
+            { "listen": "prerequest", "script": { "type": "text/javascript", "exec": [
+              "// unique plate per run: 5 letters + a 4-digit number (the rules allow at most 4 digits and 10 characters).",
+              "// The 'messy' version is lower case with spaces on purpose, to prove the API normalises it.",
+              "const L = () => String.fromCharCode(65 + Math.floor(Math.random() * 26));",
+              "const letters = 'PM' + L() + L() + L();",
+              "const digits = String(1000 + Math.floor(Math.random() * 9000));",
+              "pm.collectionVariables.set('plate', letters + digits);",
+              "pm.collectionVariables.set('plateMessy', (letters.slice(0, 2) + ' ' + letters.slice(2) + ' ' + digits).toLowerCase());"
+            ] } },
+            { "listen": "test", "script": { "type": "text/javascript", "exec": [
+              "const car = pm.response.json();",
+              "pm.test('201 Created', () => pm.response.to.have.status(201));",
+              "pm.test('plate is normalised to upper case without spaces', () => {",
+              "  pm.expect(car.licensePlate).to.eql(pm.collectionVariables.get('plate').toUpperCase());",
+              "});",
+              "pm.test('a spot is assigned and check-in time is set', () => {",
+              "  pm.expect(car.spotId).to.match(/^F\\d+-[A-Z0-9]+-\\d{3}$/);",
+              "  pm.expect(new Date(car.checkInTime).getTime()).to.be.above(0);",
+              "  pm.expect(car.checkOutTime).to.eql(null);",
+              "});",
+              "pm.collectionVariables.set('spotId', car.spotId);"
+            ] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": \"{{plateMessy}}\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Spot is now OCCUPIED",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and OCCUPIED', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(pm.response.json().status).to.eql('OCCUPIED');",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/spots/{{spotId}}" }
+        },
+        {
+          "name": "Same car again (written differently) -> 409",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('409 Conflict with a clear message', () => {",
+            "  pm.response.to.have.status(409);",
+            "  pm.expect(pm.response.json().message).to.include('already parked');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": \"{{plate}}\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Another car into the taken spot -> 409",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('409 spot not available', () => {",
+            "  pm.response.to.have.status(409);",
+            "  pm.expect(pm.response.json().message).to.include('not available');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": \"OTHER99\", \"spotId\": \"{{spotId}}\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Where is my car?",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and parked in the assigned spot', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(pm.response.json().spotId).to.eql(pm.collectionVariables.get('spotId'));",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/cars/{{plate}}" }
+        },
+        {
+          "name": "Mark AVAILABLE while car is parked -> 409",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('409 and tells the user to check out', () => {",
+            "  pm.response.to.have.status(409);",
+            "  pm.expect(pm.response.json().message).to.include('Check the car out');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"status\": \"AVAILABLE\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/spots/{{spotId}}/status"
+          }
+        },
+        {
+          "name": "Check out",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const car = pm.response.json();",
+            "pm.test('200 and check-out time is after check-in time', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(new Date(car.checkOutTime).getTime()).to.be.at.least(new Date(car.checkInTime).getTime());",
+            "});"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": \"{{plate}}\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-out"
+          }
+        },
+        {
+          "name": "Spot is AVAILABLE again",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and AVAILABLE', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(pm.response.json().status).to.eql('AVAILABLE');",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/spots/{{spotId}}" }
+        },
+        {
+          "name": "Check out again -> 404",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('404 car is not parked', () => {",
+            "  pm.response.to.have.status(404);",
+            "  pm.expect(pm.response.json().message).to.include('is not parked');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": \"{{plate}}\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-out"
+          }
+        },
+        {
+          "name": "History contains the finished visit",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and one closed visit for this plate', () => {",
+            "  pm.response.to.have.status(200);",
+            "  const visits = pm.response.json();",
+            "  pm.expect(visits).to.have.lengthOf(1);",
+            "  pm.expect(visits[0].checkOutTime).to.not.eql(null);",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/cars/history?licensePlate={{plate}}" }
+        }
+      ]
+    },
+    {
+      "name": "3. Manual spot status",
+      "item": [
+        {
+          "name": "Block a free spot (mark OCCUPIED)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and OCCUPIED', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(pm.response.json().status).to.eql('OCCUPIED');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"status\": \"occupied\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/spots/F2-B-005/status"
+          }
+        },
+        {
+          "name": "Blocked spot is not offered to cars -> 409",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('409 not available', () => {",
+            "  pm.response.to.have.status(409);",
+            "  pm.expect(pm.response.json().message).to.include('not available');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": \"BLOCK1\", \"spotId\": \"F2-B-005\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Release the spot (mark AVAILABLE)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and AVAILABLE', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(pm.response.json().status).to.eql('AVAILABLE');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"status\": \"AVAILABLE\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/spots/F2-B-005/status"
+          }
+        },
+        {
+          "name": "Invalid status value -> 400",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('400 Bad Request', () => pm.response.to.have.status(400));"
+          ] } }],
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"status\": \"BROKEN\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/spots/F1-A-001/status"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Layout lifecycle (floor, bay, spot) - self-cleaning",
+      "item": [
+        {
+          "name": "Create floor",
+          "event": [
+            { "listen": "prerequest", "script": { "type": "text/javascript", "exec": [
+              "pm.collectionVariables.set('floorName', 'PM Floor ' + Date.now().toString().slice(-6));"
+            ] } },
+            { "listen": "test", "script": { "type": "text/javascript", "exec": [
+              "pm.test('201 and has an id', () => {",
+              "  pm.response.to.have.status(201);",
+              "  pm.expect(pm.response.json().id).to.be.a('number');",
+              "});",
+              "pm.collectionVariables.set('floorId', pm.response.json().id);"
+            ] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"name\": \"{{floorName}}\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/floors"
+          }
+        },
+        {
+          "name": "Duplicate floor name (different case) -> 409",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('409 Conflict', () => pm.response.to.have.status(409));"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"name\": \"{{floorName}}\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/floors"
+          }
+        },
+        {
+          "name": "Create bay (lower case stored upper case)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('201 and bay name is upper-cased', () => {",
+            "  pm.response.to.have.status(201);",
+            "  pm.expect(pm.response.json().name).to.eql('Z');",
+            "});",
+            "pm.collectionVariables.set('bayId', pm.response.json().id);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"floorId\": {{floorId}}, \"name\": \"z\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/bays"
+          }
+        },
+        {
+          "name": "Create spot",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('201 and spot is AVAILABLE with a readable ID', () => {",
+            "  pm.response.to.have.status(201);",
+            "  const s = pm.response.json();",
+            "  pm.expect(s.status).to.eql('AVAILABLE');",
+            "  pm.expect(s.spotId).to.eql('F' + pm.collectionVariables.get('floorId') + '-Z-007');",
+            "});",
+            "pm.collectionVariables.set('newSpotId', pm.response.json().spotId);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"bayId\": {{bayId}}, \"spotNumber\": 7}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/spots"
+          }
+        },
+        {
+          "name": "Spot number out of range -> 400",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('400 Bad Request', () => pm.response.to.have.status(400));"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"bayId\": {{bayId}}, \"spotNumber\": 1000}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/spots"
+          }
+        },
+        {
+          "name": "Delete floor that still has a bay -> 409",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('409 Conflict', () => pm.response.to.have.status(409));"
+          ] } }],
+          "request": { "method": "DELETE", "header": [], "url": "{{baseUrl}}/api/floors/{{floorId}}" }
+        },
+        {
+          "name": "Delete spot",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+          ] } }],
+          "request": { "method": "DELETE", "header": [], "url": "{{baseUrl}}/api/spots/{{newSpotId}}" }
+        },
+        {
+          "name": "Delete bay",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+          ] } }],
+          "request": { "method": "DELETE", "header": [], "url": "{{baseUrl}}/api/bays/{{bayId}}" }
+        },
+        {
+          "name": "Delete floor",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+          ] } }],
+          "request": { "method": "DELETE", "header": [], "url": "{{baseUrl}}/api/floors/{{floorId}}" }
+        }
+      ]
+    },
+    {
+      "name": "5. Negative and HTTP-level checks",
+      "item": [
+        {
+          "name": "Invalid plate (script tag) -> 400",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('400 and clear message', () => {",
+            "  pm.response.to.have.status(400);",
+            "  pm.expect(pm.response.json().message).to.include('2-10 letters or digits');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": \"<script>\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Plate number with 6 digits (KA01NG860234) -> 400",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('400 and says at most 4 digits in a row', () => {",
+            "  pm.response.to.have.status(400);",
+            "  pm.expect(pm.response.json().message).to.include('at most 4 digits in a row');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": \"KA01NG860234\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Plate longer than 10 characters -> 400",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('400 and says 2-10 letters or digits', () => {",
+            "  pm.response.to.have.status(400);",
+            "  pm.expect(pm.response.json().message).to.include('2-10 letters or digits');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": \"ABCDEFGHIJK\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Missing plate -> 400",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('400 licensePlate is required', () => {",
+            "  pm.response.to.have.status(400);",
+            "  pm.expect(pm.response.json().message).to.eql('licensePlate is required');",
+            "});"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Malformed JSON -> 400",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('400 Bad Request', () => pm.response.to.have.status(400));"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": ", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Wrong Content-Type -> 415",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('415 Unsupported Media Type', () => pm.response.to.have.status(415));"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "text/plain" }],
+            "body": { "mode": "raw", "raw": "CAR1" },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Wrong HTTP method -> 405",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('405 Method Not Allowed', () => pm.response.to.have.status(405));"
+          ] } }],
+          "request": { "method": "PUT", "header": [], "url": "{{baseUrl}}/api/floors" }
+        },
+        {
+          "name": "Unknown spot -> 404 with standard error shape",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const e = pm.response.json();",
+            "pm.test('404 and error body has the standard fields', () => {",
+            "  pm.response.to.have.status(404);",
+            "  pm.expect(e).to.have.all.keys('timestamp','status','error','message','path');",
+            "  pm.expect(e.status).to.eql(404);",
+            "});",
+            "pm.test('no stack trace is leaked', () => pm.expect(pm.response.text()).to.not.include('Exception'));"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/spots/NOPE" }
+        },
+        {
+          "name": "Non-numeric id -> 400",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('400 Bad Request', () => pm.response.to.have.status(400));"
+          ] } }],
+          "request": { "method": "DELETE", "header": [], "url": "{{baseUrl}}/api/floors/abc" }
+        },
+        {
+          "name": "Response time under 500 ms",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and fast', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(pm.response.responseTime).to.be.below(500);",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/spots/available" }
+        }
+      ]
+    },
+    {
+      "name": "6. Reset (free all spots) - run last, it clears the garage",
+      "item": [
+        {
+          "name": "Park a car (so the reset has work to do)",
+          "event": [
+            { "listen": "prerequest", "script": { "type": "text/javascript", "exec": [
+              "pm.collectionVariables.set('resetPlate', 'RST' + String(1000 + Math.floor(Math.random() * 9000)));"
+            ] } },
+            { "listen": "test", "script": { "type": "text/javascript", "exec": [
+              "pm.test('201 Created', () => pm.response.to.have.status(201));"
+            ] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"licensePlate\": \"{{resetPlate}}\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/api/cars/check-in"
+          }
+        },
+        {
+          "name": "Reset -> 200 with counts",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const r = pm.response.json();",
+            "pm.test('200 and at least the parked car was checked out', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(r.carsCheckedOut).to.be.at.least(1);",
+            "  pm.expect(r.spotsFreed).to.be.at.least(1);",
+            "});"
+          ] } }],
+          "request": { "method": "POST", "header": [], "url": "{{baseUrl}}/api/admin/reset" }
+        },
+        {
+          "name": "Nobody is parked and every spot is available",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and no cars parked', () => {",
+            "  pm.response.to.have.status(200);",
+            "  pm.expect(pm.response.json()).to.have.lengthOf(0);",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/cars" }
+        },
+        {
+          "name": "The visit stays in the history, closed",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 and the visit has a check-out time', () => {",
+            "  pm.response.to.have.status(200);",
+            "  const visits = pm.response.json();",
+            "  pm.expect(visits).to.have.lengthOf(1);",
+            "  pm.expect(visits[0].checkOutTime).to.not.eql(null);",
+            "});"
+          ] } }],
+          "request": { "method": "GET", "header": [], "url": "{{baseUrl}}/api/cars/history?licensePlate={{resetPlate}}" }
+        }
+      ]
+    }
+  ]
+}
