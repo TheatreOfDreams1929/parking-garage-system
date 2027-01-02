@@ -11,7 +11,7 @@ mvn spring-boot:run          # then open http://localhost:8080
 ## Application Preview
 ![Parking Garage Management UI](docs/ui-screenshot.png)
 
-- Swagger UI: http://localhost:8080/swagger-ui.html (spec at `/v3/api-docs`, committed copy in [openapi/](openapi/parking-garage.openapi.json))
+- Swagger UI: http://localhost:8080/swagger-ui.html
 
 - Requires Java 21 and Maven 3.8+.
 
