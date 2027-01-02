@@ -6,8 +6,10 @@ Spring Boot (Java 21) REST API with a one-page web UI for managing a parking gar
 
 ```
 mvn spring-boot:run          # then open http://localhost:8080
-docker build -t parking-garage-system . && docker run -p 8080:8080 parking-garage-system
 ```
+
+## Application Preview
+![Parking Garage Management UI](docs/ui-screenshot.png)
 
 - Swagger UI: http://localhost:8080/swagger-ui.html (spec at `/v3/api-docs`, committed copy in [openapi/](openapi/parking-garage.openapi.json))
 
